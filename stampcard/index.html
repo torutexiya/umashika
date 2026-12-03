@@ -350,7 +350,7 @@
         またチケットの使用は一回限りとさせていただきます。<br><br>
         <span class="notice-important">
           交換したチケットは未使用のままなら消えずに保持されます。<br>
-          スタッフにもぎり操作をしてもらった後、2時間経過で一覧から自動的に消去されます。
+          スタッフにもぎり操作をしてもらった後、1時間経過で一覧から自動的に消去されます。
         </span><br><br>
         ＜ポイント付与について＞<br>
         ・来場限定ポイント：お一人様1回限り有効です（2回目以降は「使用済です」と表示されます）。<br>
@@ -436,6 +436,9 @@ const TICKETS_LIST_KEY = 'umashika_all_tickets_list';
 const LEGACY_COUPONS_KEY = 'umashika_coupons_list';
 const LEGACY_GRANTED_KEY = 'umashika_coupon_granted';
 const LEGACY_USED_KEY = 'umashika_coupon_used_time';
+const PENDING_EXCHANGE_KEY = 'umashika_pending_reward_exchange_v1';
+const USED_TICKET_RETENTION_MS = 60 * 60 * 1000; // 使用済みチケットは1時間表示
+let ticketCleanupTimer = null;
 
 let currentOpenTicketId = null;
 
@@ -619,6 +622,8 @@ async function handleStartup() {
 
     await loadData();
     renderOwnedTickets();
+    // 交換通信中に画面が閉じても、同じ交換IDで照合してチケットを復旧する
+    await recoverPendingRewardExchange();
 
     if (grantedNow || action === 'grant_wchance' || action === 'grant_coupon') {
       switchTab('rewards');
@@ -645,8 +650,7 @@ function getValidTickets() {
   const now = Date.now();
   const validList = list.filter(tk => {
     if (!tk.usedAt) return true;
-    const elapsedHours = (now - tk.usedAt) / (1000 * 60 * 60);
-    return elapsedHours < 2;
+    return (now - Number(tk.usedAt)) < USED_TICKET_RETENTION_MS;
   });
 
   if (validList.length !== list.length) {
@@ -655,10 +659,40 @@ function getValidTickets() {
   return validList;
 }
 
+// 使用済みになってから1時間後、画面を開いたままでも自動で一覧から削除する
+function scheduleTicketCleanup() {
+  if (ticketCleanupTimer) clearTimeout(ticketCleanupTimer);
+  const now = Date.now();
+  const usedTickets = getStoredTickets().filter(tk => tk.usedAt);
+  if (usedTickets.length === 0) return;
+
+  const nextExpiry = Math.min(...usedTickets.map(tk => Number(tk.usedAt) + USED_TICKET_RETENTION_MS));
+  const delay = Math.max(50, nextExpiry - now + 50);
+  ticketCleanupTimer = setTimeout(() => {
+    const before = getStoredTickets();
+    const after = before.filter(tk => !tk.usedAt || (Date.now() - Number(tk.usedAt)) < USED_TICKET_RETENTION_MS);
+    if (after.length !== before.length) {
+      if (currentOpenTicketId && !after.some(tk => tk.id === currentOpenTicketId)) {
+        currentOpenTicketId = null;
+        document.getElementById('ticket-modal').style.display = 'none';
+      }
+      saveStoredTickets(after);
+      renderOwnedTickets();
+    }
+    scheduleTicketCleanup();
+  }, delay);
+}
+
+// アプリをバックグラウンドから戻した時も、有効期限をすぐ反映する
+ document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) renderOwnedTickets();
+});
+
 function renderOwnedTickets() {
   const card = document.getElementById('owned-tickets-card');
   const listContainer = document.getElementById('owned-tickets-list');
   const validTickets = getValidTickets();
+  scheduleTicketCleanup();
 
   if (validTickets.length === 0) {
     card.style.display = 'none';
@@ -796,8 +830,15 @@ function renderRewardsList(currentPoints) {
 }
 let pendingExchange = null;
 
+function createExchangeId() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return 'ex_' + Date.now() + '_' + Math.random().toString(36).slice(2, 12);
+}
+
 function exchangePointTicket(pts, label, desc) {
-  pendingExchange = { pts, label, desc };
+  pendingExchange = { pts, label, desc, exchangeId: createExchangeId() };
   document.getElementById('exchange-modal-info').innerText = `特典内容：${label}（${pts}pt消費）`;
   document.getElementById('exchange-name-input').value = '';
   document.getElementById('exchange-modal').style.display = 'flex';
@@ -806,6 +847,64 @@ function exchangePointTicket(pts, label, desc) {
 function closeExchangeModal() {
   pendingExchange = null;
   document.getElementById('exchange-modal').style.display = 'none';
+}
+
+function savePendingExchange(item) {
+  localStorage.setItem(PENDING_EXCHANGE_KEY, JSON.stringify(item));
+}
+
+function finishRewardExchange(item, result, showTicket) {
+  const latestPoints = Number(result.current_points);
+  if (!Number.isFinite(latestPoints)) {
+    throw new Error('交換後のポイント残高を取得できませんでした。履歴タブ・カード画面を再読み込みしてください。');
+  }
+
+  currentCardData = currentCardData || {};
+  currentCardData.current_points = latestPoints;
+  updateUI(currentCardData);
+
+  const ticketId = 'tk_pt_' + item.exchangeId;
+  const list = getStoredTickets();
+  let ticket = list.find(tk => tk.id === ticketId);
+  if (!ticket) {
+    ticket = {
+      id: ticketId,
+      kind: 'point_reward',
+      category: `ポイント交換特典（${item.pts}pt）`,
+      title: item.label,
+      desc: item.desc,
+      reservationName: item.reservationName,
+      grantedAt: item.createdAt || Date.now(),
+      usedAt: null
+    };
+    list.push(ticket);
+    saveStoredTickets(list);
+  }
+
+  localStorage.removeItem(PENDING_EXCHANGE_KEY);
+  renderOwnedTickets();
+  if (showTicket) {
+    showToast(`🎫 「${item.label}」のチケットを発行しました！`, 'success');
+    openTicketModal(ticket.id, getValidTickets().findIndex(tk => tk.id === ticket.id) + 1);
+  }
+}
+
+async function sendPendingRewardExchange(item, showTicket) {
+  const result = await apiPost({
+    action: 'redeem_points',
+    line_user_id: item.lineUserId,
+    display_name: item.displayName,
+    reservation_name: item.reservationName,
+    use_points: item.pts,
+    reward_label: item.label,
+    exchange_id: item.exchangeId
+  });
+  if (!result || !result.success) {
+    const rejection = new Error((result && result.error) || 'ポイント交換に失敗しました。');
+    rejection.definiteServerRejection = true; // サーバーが未処理と明言した場合
+    throw rejection;
+  }
+  finishRewardExchange(item, result, showTicket);
 }
 
 async function confirmExchangeTicket() {
@@ -817,53 +916,59 @@ async function confirmExchangeTicket() {
     return;
   }
 
-  const { pts, label, desc } = pendingExchange;
-  closeExchangeModal();
-
+  const confirmBtn = document.getElementById('exchange-confirm-btn');
   const loader = document.getElementById('loading');
+  let item = null;
+
+  confirmBtn.disabled = true;
+  confirmBtn.textContent = '交換処理中...';
   loader.style.display = 'flex';
-  loader.querySelector('span').innerText = 'チケットを発行中...';
+  loader.querySelector('span').innerText = 'ポイントとチケットを更新中...';
 
   try {
-    const res = await apiPost({
-      action: 'generate_coupon',
-      line_user_id: liff.getContext().userId,
-      display_name: (await liff.getProfile()).displayName,
-      reservation_name: name,
-      use_points: pts
-    });
-
-    if (res.success) {
-      if (currentCardData) {
-        currentCardData.current_points -= pts;
-        updateUI(currentCardData);
-      }
-
-      const list = getStoredTickets();
-      const newTicket = {
-        id: 'tk_pt_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
-        kind: 'point_reward',
-        category: `ポイント交換特典（${pts}pt）`,
-        title: label,
-        desc: desc,
-        reservationName: name,
-        grantedAt: Date.now(),
-        usedAt: null
-      };
-      list.push(newTicket);
-      saveStoredTickets(list);
-
-      renderOwnedTickets();
-      showToast(`🎫 「${label}」のチケットを発行しました！そのままスタッフにご提示ください。`, 'success');
-      openTicketModal(newTicket.id, getValidTickets().length);
-    } else {
-      showToast('⚠️ ' + (res.error || '発行に失敗しました'), 'error');
-    }
+    item = {
+      ...pendingExchange,
+      reservationName: name,
+      lineUserId: liff.getContext().userId,
+      displayName: (await liff.getProfile()).displayName,
+      createdAt: Date.now()
+    };
+    pendingExchange = item; // 再試行時も同じ交換IDを使う
+    // 通信が途中で切れても同じ交換IDで再照合できるよう、送信前に保存
+    savePendingExchange(item);
+    await sendPendingRewardExchange(item, true);
+    pendingExchange = null;
+    document.getElementById('exchange-modal').style.display = 'none';
   } catch (err) {
-    showToast('⚠️ チケットの発行に失敗しました。通信環境をご確認ください。', 'error');
+    if (err && err.definiteServerRejection) {
+      localStorage.removeItem(PENDING_EXCHANGE_KEY);
+    }
+    showToast('⚠️ ' + (err.message || '交換に失敗しました。通信環境をご確認ください。'), 'error');
+    // 通信エラーなど結果不明の場合だけ交換IDを維持し、再試行時の二重減算を防ぐ
   } finally {
+    confirmBtn.disabled = false;
+    confirmBtn.textContent = '交換する';
     loader.style.display = 'none';
     loader.querySelector('span').innerText = '読み込み中...';
+  }
+}
+
+// 通信が成功した直後に画面が閉じられた場合、起動時に同じIDで復旧する
+async function recoverPendingRewardExchange() {
+  let item = null;
+  try {
+    const raw = localStorage.getItem(PENDING_EXCHANGE_KEY);
+    if (!raw) return;
+    item = JSON.parse(raw);
+    if (!item || item.lineUserId !== liff.getContext().userId) return;
+    await sendPendingRewardExchange(item, false);
+    showToast(`🎫 「${item.label}」の交換処理を復旧しました。`, 'success');
+  } catch (err) {
+    if (err && err.definiteServerRejection) {
+      localStorage.removeItem(PENDING_EXCHANGE_KEY);
+    }
+    console.warn('特典交換の復旧待ち:', err);
+    // 通信不能なら記録を残し、次回起動時に同じ交換IDで再確認する
   }
 }
 
@@ -896,7 +1001,7 @@ async function loadHistory() {
       historyList.innerHTML = res.history.map(h => `
         <div class="history-item">
           <div>
-            <div class="history-event">${escapeHtml(h.event.replace(/^E賞限定ポイント_.*$/, 'E賞限定ポイント'))}</div>
+            <div class="history-event">${escapeHtml(String(h.event || '').replace(/^E賞限定ポイント_.*$/, 'E賞限定ポイント').replace(/\s+\[ID:[^\]]+\]$/, ''))}</div>
             <div class="history-date">${h.date}</div>
           </div>
           <div class="history-points ${h.change > 0 ? 'pts-plus' : 'pts-minus'}">
@@ -1063,6 +1168,7 @@ knob.addEventListener('pointerup', (e) => {
     if (targetIndex !== -1) {
       list[targetIndex].usedAt = nowTime;
       saveStoredTickets(list);
+      scheduleTicketCleanup();
     }
     
     const now = new Date(nowTime);
