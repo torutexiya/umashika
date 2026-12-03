@@ -221,7 +221,11 @@
             }
 
             // liff.state方式でevent_idをLIFFに確実に渡す
-            const params = 'action=add_points&points=' + pts + '&event_id=' + encodeURIComponent(name);
+            // E賞限定ポイントは毎回ユニークなIDにすることでGAS側の重複チェックを回避し何度でも加算可能にする
+            const eventIdToSend = (name === 'E賞限定ポイント')
+                ? name + '_' + Date.now()
+                : name;
+            const params = 'action=add_points&points=' + pts + '&event_id=' + encodeURIComponent(eventIdToSend);
             const targetUrl = 'https://liff.line.me/' + LIFF_ID_CUSTOMER + '?liff.state=' + encodeURIComponent('?' + params);
 
             document.getElementById('qrcode').innerHTML = '';
