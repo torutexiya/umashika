@@ -522,21 +522,29 @@ function saveStoredTickets(list) {
   localStorage.setItem(TICKETS_LIST_KEY, JSON.stringify(list));
 }
 
-// LIFF初期化＆起動処理（エラー発生時も必ずローディングが消える安全設計）
-liff.init({ liffId: "2010459570-8NHozdMT" }).then(async () => {
-  if (!liff.isLoggedIn()) {
-    liff.login();
-  } else {
-    await handleStartup();
-  }
-}).catch(err => {
-  console.error("LIFF初期化エラー:", err);
-  showError("LIFF初期化失敗: " + err);
-}).finally(() => {
-  // どんな状況でも必ずローディング画面を非表示にする
+// LIFF初期化＆起動処理。失敗時・通信タイムアウト時もローディングを解除する
+(async function bootStampCard() {
   const loader = document.getElementById('loading');
-  if (loader) loader.style.display = 'none';
-});
+  try {
+    if (!window.liff) {
+      throw new Error('LINE連携SDKを読み込めませんでした。通信環境をご確認ください。');
+    }
+
+    await liff.init({ liffId: "2010459570-8NHozdMT" });
+
+    if (!liff.isLoggedIn()) {
+      liff.login();
+      return;
+    }
+
+    await handleStartup();
+  } catch (err) {
+    console.error("LIFF初期化・起動エラー:", err);
+    showToast('スタンプカードを読み込めませんでした。画面を再読み込みしてください。', 'error');
+  } finally {
+    if (loader) loader.style.display = 'none';
+  }
+})();
 
 async function handleStartup() {
   try {
@@ -617,6 +625,7 @@ async function handleStartup() {
     }
   } catch (err) {
     console.error("起動処理エラー:", err);
+    showToast('スタンプカードの読み込みに失敗しました。通信環境を確認して再読み込みしてください。', 'error');
   }
 }
 
@@ -691,14 +700,19 @@ function escapeHtml(str) {
 }
 
 async function loadData() {
-  try {
-    const context = liff.getContext();
-    const res = await apiPost({ action: 'get_card', line_user_id: context.userId });
-    if (res.success) {
-      currentCardData = res;
-      updateUI(res);
-    }
-  } catch(e) {}
+  const context = liff.getContext();
+  if (!context || !context.userId) {
+    throw new Error('LINEユーザー情報を取得できませんでした。LINE内から開き直してください。');
+  }
+
+  const res = await apiPost({ action: 'get_card', line_user_id: context.userId });
+  if (!res || !res.success) {
+    throw new Error((res && res.error) || 'スタンプカード情報を取得できませんでした。');
+  }
+
+  currentCardData = res;
+  updateUI(res);
+  return true;
 }
 
 function updateUI(data) {
@@ -719,8 +733,67 @@ function renderRewardsList(currentPoints) {
   renderOwnedTickets();
 
   const rewardList = document.getElementById('rewards-list');
+  if (!rewardList) return;
   rewardList.innerHTML = '';
-  const REWARD_CONF = {
+
+  // GAS側のREWARDS（5・10・15ポイント）と同じ交換条件にする
+  const REWARD_CONF = [
+    {
+      pts: 5,
+      label: 'グッズ 100円引き',
+      desc: 'グッズ購入時に100円引きとしてご利用いただけます。'
+    },
+    {
+      pts: 10,
+      label: 'ガチャガチャ 1回無料',
+      desc: 'ガチャガチャを1回無料でご利用いただけます。'
+    },
+    {
+      pts: 15,
+      label: '観劇 500円引き',
+      desc: '観劇料金から500円引きとしてご利用いただけます。'
+    }
+  ];
+
+  const points = Number(currentPoints) || 0;
+  REWARD_CONF.forEach(reward => {
+    const canExchange = points >= reward.pts;
+
+    const item = document.createElement('div');
+    item.className = 'reward-item';
+
+    const info = document.createElement('div');
+    info.style.flex = '1';
+    info.style.minWidth = '0';
+
+    const name = document.createElement('div');
+    name.className = 'reward-name';
+    name.style.fontWeight = 'bold';
+    name.textContent = reward.label;
+
+    const detail = document.createElement('div');
+    detail.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:3px;line-height:1.4;';
+    detail.textContent = `${reward.pts}ポイント必要`;
+
+    info.appendChild(name);
+    info.appendChild(detail);
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'reward-btn ' + (canExchange ? 'btn-use' : 'btn-lock');
+    button.textContent = canExchange ? '交換する' : `あと${reward.pts - points}pt`;
+    button.disabled = !canExchange;
+    if (canExchange) {
+      button.addEventListener('click', () => {
+        exchangePointTicket(reward.pts, reward.label, reward.desc);
+      });
+    }
+
+    item.appendChild(info);
+    item.appendChild(button);
+    rewardList.appendChild(item);
+  });
+}
 let pendingExchange = null;
 
 function exchangePointTicket(pts, label, desc) {
@@ -840,18 +913,43 @@ async function loadHistory() {
 }
 
 async function apiPost(data) {
-  const res = await fetch(GAS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain' },
-    body: JSON.stringify(data),
-  });
-  return res.json();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+  try {
+    const res = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(data),
+      signal: controller.signal,
+      cache: 'no-store'
+    });
+
+    if (!res.ok) {
+      throw new Error(`サーバー通信エラー（HTTP ${res.status}）`);
+    }
+
+    const responseText = await res.text();
+    try {
+      return JSON.parse(responseText);
+    } catch (parseError) {
+      throw new Error('GASから正しいJSON応答を受け取れませんでした。ウェブアプリのデプロイ設定を確認してください。');
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('GASとの通信が20秒でタイムアウトしました。通信環境またはGASの公開設定をご確認ください。');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 function showError(msg) {
+  console.error(msg);
+  showToast(String(msg), 'error');
   const loader = document.getElementById('loading');
-  loader.innerHTML = `<div style="color:red;padding:20px;text-align:center;">${msg}</div>`;
-  loader.style.display = 'flex';
+  if (loader) loader.style.display = 'none';
 }
 
 // ===== もぎりチケットモーダル処理 =====
