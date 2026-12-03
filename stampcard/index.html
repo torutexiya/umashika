@@ -407,16 +407,33 @@
   </div>
 </div>
 
-<!-- ===== 特典交換・予約名入力モーダル ===== -->
+<!-- ===== 特典交換・予約名入力／最終承認モーダル ===== -->
 <div id="exchange-modal">
   <div class="exchange-box">
     <h3 style="font-size: 16px; color: #0f172a; margin-bottom: 6px;">🎫 特典チケットと交換</h3>
     <p id="exchange-modal-info" style="font-size: 13px; color: #005bac; font-weight: bold; margin-bottom: 10px;"></p>
-    <p style="font-size: 12px; color: #475569; line-height: 1.5;">確認のため、公演をご予約されたお名前をご入力ください。</p>
-    <input type="text" id="exchange-name-input" class="exchange-input" placeholder="例：うましか 太郎">
-    <div style="display: flex; gap: 8px;">
-      <button onclick="closeExchangeModal()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #e2e8f0; color: #475569; font-weight: bold; cursor: pointer;">キャンセル</button>
-      <button id="exchange-confirm-btn" onclick="confirmExchangeTicket()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #005bac; color: #fff; font-weight: bold; cursor: pointer;">交換する</button>
+
+    <div id="exchange-name-step">
+      <p style="font-size: 12px; color: #475569; line-height: 1.5;">確認のため、公演をご予約されたお名前をご入力ください。</p>
+      <input type="text" id="exchange-name-input" class="exchange-input" placeholder="例：うましか 太郎" autocomplete="name">
+      <div style="display: flex; gap: 8px;">
+        <button type="button" onclick="closeExchangeModal()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #e2e8f0; color: #475569; font-weight: bold; cursor: pointer;">キャンセル</button>
+        <button type="button" id="exchange-confirm-btn" onclick="confirmExchangeTicket()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #005bac; color: #fff; font-weight: bold; cursor: pointer;">交換する</button>
+      </div>
+    </div>
+
+    <div id="exchange-approval-step" style="display:none;">
+      <p style="font-size: 14px; font-weight: bold; color: #0f172a; margin: 12px 0 8px;">交換内容の最終確認</p>
+      <div id="exchange-approval-summary" style="font-size: 13px; color: #334155; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; line-height: 1.7; margin-bottom: 10px;"></div>
+      <div style="font-size: 12px; color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; border-radius: 10px; padding: 12px; line-height: 1.65; margin-bottom: 14px;">
+        ⚠️ <strong>ご確認ください</strong><br>
+        交換を承認すると、ポイントはすぐに消費されます。交換確定後のキャンセル・ポイント返還はできません。チケットを使用した後も、消費したポイントは戻りません。<br><br>
+        この内容で交換してよろしいですか？
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" onclick="backToExchangeName()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #e2e8f0; color: #475569; font-weight: bold; cursor: pointer;">戻る</button>
+        <button type="button" id="exchange-approve-btn" onclick="approveExchangeTicket()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #b91c1c; color: #fff; font-weight: bold; cursor: pointer;">交換を承認する</button>
+      </div>
     </div>
   </div>
 </div>
@@ -838,15 +855,46 @@ function createExchangeId() {
 }
 
 function exchangePointTicket(pts, label, desc) {
-  pendingExchange = { pts, label, desc, exchangeId: createExchangeId() };
+  pendingExchange = { pts, label, desc, exchangeId: createExchangeId(), reservationName: '' };
   document.getElementById('exchange-modal-info').innerText = `特典内容：${label}（${pts}pt消費）`;
   document.getElementById('exchange-name-input').value = '';
+  document.getElementById('exchange-name-step').style.display = 'block';
+  document.getElementById('exchange-approval-step').style.display = 'none';
+  document.getElementById('exchange-confirm-btn').disabled = false;
+  document.getElementById('exchange-confirm-btn').textContent = '交換する';
   document.getElementById('exchange-modal').style.display = 'flex';
 }
 
 function closeExchangeModal() {
   pendingExchange = null;
   document.getElementById('exchange-modal').style.display = 'none';
+  document.getElementById('exchange-name-step').style.display = 'block';
+  document.getElementById('exchange-approval-step').style.display = 'none';
+}
+
+function confirmExchangeTicket() {
+  if (!pendingExchange) return;
+  const name = document.getElementById('exchange-name-input').value.trim();
+  if (!name) {
+    showToast('⚠️ ご予約のお名前を入力してください', 'error');
+    return;
+  }
+
+  // この段階ではポイントを消費せず、最終確認画面だけを表示する
+  pendingExchange.reservationName = name;
+  document.getElementById('exchange-approval-summary').innerHTML =
+    `<strong>特典：</strong>${escapeHtml(pendingExchange.label)}<br>` +
+    `<strong>消費ポイント：</strong>${Number(pendingExchange.pts)} pt<br>` +
+    `<strong>予約者名：</strong>${escapeHtml(name)} 様`;
+  document.getElementById('exchange-name-step').style.display = 'none';
+  document.getElementById('exchange-approval-step').style.display = 'block';
+}
+
+function backToExchangeName() {
+  if (!pendingExchange) return;
+  document.getElementById('exchange-name-input').value = pendingExchange.reservationName || '';
+  document.getElementById('exchange-approval-step').style.display = 'none';
+  document.getElementById('exchange-name-step').style.display = 'block';
 }
 
 function savePendingExchange(item) {
@@ -885,12 +933,81 @@ function finishRewardExchange(item, result, showTicket) {
   renderOwnedTickets();
   if (showTicket) {
     showToast(`🎫 「${item.label}」のチケットを発行しました！`, 'success');
-    openTicketModal(ticket.id, getValidTickets().findIndex(tk => tk.id === ticket.id) + 1);
+    const ticketIndex = getValidTickets().findIndex(tk => tk.id === ticket.id) + 1;
+    openTicketModal(ticket.id, ticketIndex);
   }
 }
 
-async function sendPendingRewardExchange(item, showTicket) {
+function legacyExchangeEventId(item) {
+  return `特典交換：${item.label} [ID:${item.exchangeId}]`;
+}
+
+async function getLegacyExchangeIfRecorded(item) {
+  // 古いGASに redeem_points が未実装でも、履歴を見て二重減算を防ぐ
+  const historyRes = await apiPost({
+    action: 'get_history',
+    line_user_id: item.lineUserId
+  });
+  const history = Array.isArray(historyRes && historyRes.history) ? historyRes.history : [];
+  const eventId = legacyExchangeEventId(item);
+  const alreadyRecorded = history.some(h => String(h.event || '').includes(eventId));
+  if (!alreadyRecorded) return null;
+
+  const cardRes = await apiPost({
+    action: 'get_card',
+    line_user_id: item.lineUserId,
+    display_name: item.displayName
+  });
+  if (!cardRes || !cardRes.success) {
+    throw new Error((cardRes && cardRes.error) || '交換後のポイント残高を確認できませんでした。');
+  }
+  return {
+    success: true,
+    already_processed: true,
+    current_points: Number(cardRes.current_points)
+  };
+}
+
+async function sendLegacyAddPointsExchange(item) {
+  // 添付された従来版GASには add_points が存在し、負数で交換ポイントを減算できる。
+  // 先に履歴を確認するため、通信再試行でも同じ交換IDを二重処理しない。
+  const recorded = await getLegacyExchangeIfRecorded(item);
+  if (recorded) return recorded;
+
+  // 旧APIには交換専用の残高チェックがないため、実行直前に残高を再確認する。
+  const beforeCard = await apiPost({
+    action: 'get_card',
+    line_user_id: item.lineUserId,
+    display_name: item.displayName
+  });
+  const beforePoints = Number(beforeCard && beforeCard.current_points);
+  if (!beforeCard || !beforeCard.success || !Number.isFinite(beforePoints)) {
+    throw new Error((beforeCard && beforeCard.error) || '交換前のポイント残高を確認できませんでした。');
+  }
+  if (beforePoints < Number(item.pts)) {
+    throw new Error(`ポイントが不足しています。現在は${beforePoints}ptです。`);
+  }
+
   const result = await apiPost({
+    action: 'add_points',
+    line_user_id: item.lineUserId,
+    display_name: item.displayName,
+    points: -Math.abs(Number(item.pts)),
+    event_id: legacyExchangeEventId(item)
+  });
+
+  if (result && result.success) return result;
+
+  // 先ほどの履歴確認から加算API実行までに、前回リクエストが完了していた場合の再確認
+  const recordedAfterRetry = await getLegacyExchangeIfRecorded(item);
+  if (recordedAfterRetry) return recordedAfterRetry;
+
+  throw new Error((result && result.error) || '旧GASでポイント交換を処理できませんでした。');
+}
+
+async function sendPendingRewardExchange(item, showTicket) {
+  let result;
+  const redeemPayload = {
     action: 'redeem_points',
     line_user_id: item.lineUserId,
     display_name: item.displayName,
@@ -898,56 +1015,72 @@ async function sendPendingRewardExchange(item, showTicket) {
     use_points: item.pts,
     reward_label: item.label,
     exchange_id: item.exchangeId
-  });
+  };
+
+  result = await apiPost(redeemPayload);
+
+  // 「不明なアクション: redeem_points」は、GASの公開版が旧版であるサイン。
+  // 添付された既存GASにある add_points へ自動的に切り替えて交換を完了する。
+  const unknownAction = result && !result.success && /不明なアクション/.test(String(result.error || ''));
+  if (unknownAction) {
+    result = await sendLegacyAddPointsExchange(item);
+  }
+
   if (!result || !result.success) {
     const rejection = new Error((result && result.error) || 'ポイント交換に失敗しました。');
-    rejection.definiteServerRejection = true; // サーバーが未処理と明言した場合
+    rejection.definiteServerRejection = true;
     throw rejection;
   }
   finishRewardExchange(item, result, showTicket);
 }
 
-async function confirmExchangeTicket() {
+async function approveExchangeTicket() {
   if (!pendingExchange) return;
-  const nameInput = document.getElementById('exchange-name-input');
-  const name = nameInput.value.trim();
-  if (!name) {
-    showToast('⚠️ ご予約のお名前を入力してください', 'error');
-    return;
-  }
-
-  const confirmBtn = document.getElementById('exchange-confirm-btn');
+  const itemBase = pendingExchange;
+  const approveBtn = document.getElementById('exchange-approve-btn');
   const loader = document.getElementById('loading');
   let item = null;
 
-  confirmBtn.disabled = true;
-  confirmBtn.textContent = '交換処理中...';
+  approveBtn.disabled = true;
+  approveBtn.textContent = '交換処理中...';
   loader.style.display = 'flex';
   loader.querySelector('span').innerText = 'ポイントとチケットを更新中...';
 
   try {
+    const context = liff.getContext();
+    if (!context || !context.userId) {
+      throw new Error('LINEユーザー情報を取得できませんでした。LINE内から開き直してください。');
+    }
+
+    const profile = await liff.getProfile();
     item = {
-      ...pendingExchange,
-      reservationName: name,
-      lineUserId: liff.getContext().userId,
-      displayName: (await liff.getProfile()).displayName,
+      ...itemBase,
+      reservationName: String(itemBase.reservationName || '').trim(),
+      lineUserId: context.userId,
+      displayName: profile.displayName,
       createdAt: Date.now()
     };
+    if (!item.reservationName) {
+      throw new Error('ご予約のお名前を入力してください。');
+    }
+
     pendingExchange = item; // 再試行時も同じ交換IDを使う
-    // 通信が途中で切れても同じ交換IDで再照合できるよう、送信前に保存
-    savePendingExchange(item);
+    savePendingExchange(item); // 通信中に画面が閉じても同じIDで結果を照合
     await sendPendingRewardExchange(item, true);
+
     pendingExchange = null;
     document.getElementById('exchange-modal').style.display = 'none';
+    document.getElementById('exchange-name-step').style.display = 'block';
+    document.getElementById('exchange-approval-step').style.display = 'none';
   } catch (err) {
     if (err && err.definiteServerRejection) {
       localStorage.removeItem(PENDING_EXCHANGE_KEY);
     }
     showToast('⚠️ ' + (err.message || '交換に失敗しました。通信環境をご確認ください。'), 'error');
-    // 通信エラーなど結果不明の場合だけ交換IDを維持し、再試行時の二重減算を防ぐ
+    // 通信結果不明の場合は交換IDを保持し、次回起動時に二重減算せず復旧する
   } finally {
-    confirmBtn.disabled = false;
-    confirmBtn.textContent = '交換する';
+    approveBtn.disabled = false;
+    approveBtn.textContent = '交換を承認する';
     loader.style.display = 'none';
     loader.querySelector('span').innerText = '読み込み中...';
   }
