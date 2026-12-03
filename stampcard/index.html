@@ -276,6 +276,36 @@
   }
   #toast-banner.success { background: #ecfdf5; color: #065f46; border: 2px solid #10b981; }
   #toast-banner.error   { background: #fef2f2; color: #991b1b; border: 2px solid #ef4444; }
+
+  /* 特典交換・予約名入力モーダル */
+  #exchange-modal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.75);
+    z-index: 980;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .exchange-box {
+    background: #fff;
+    width: 100%;
+    max-width: 360px;
+    border-radius: 16px;
+    padding: 22px 18px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.25);
+  }
+  .exchange-input {
+    width: 100%;
+    padding: 12px;
+    border: 2px solid #cbd5e1;
+    border-radius: 10px;
+    font-size: 15px;
+    margin: 12px 0 16px;
+    outline: none;
+  }
+  .exchange-input:focus { border-color: #005bac; }
 </style>
 </head>
 <body>
@@ -307,7 +337,7 @@
 
   <div id="page-rewards" class="page">
     <div class="card" id="owned-tickets-card" style="display: none; border: 2px solid #ff2f92; background: #fff9fc;">
-      <h3 style="margin-bottom: 10px; font-size: 15px; color: #b0005f;">🎫 所持中のチケット（未使用・使用後2時間以内）</h3>
+      <h3 style="margin-bottom: 10px; font-size: 15px; color: #b0005f;">🎫 所持中の特典チケット（タップで提示・もぎり）</h3>
       <div id="owned-tickets-list"></div>
     </div>
 
@@ -374,6 +404,20 @@
     </div>
 
     <button class="modal-close-btn" onclick="closeTicketModal()">閉じる</button>
+  </div>
+</div>
+
+<!-- ===== 特典交換・予約名入力モーダル ===== -->
+<div id="exchange-modal">
+  <div class="exchange-box">
+    <h3 style="font-size: 16px; color: #0f172a; margin-bottom: 6px;">🎫 特典チケットと交換</h3>
+    <p id="exchange-modal-info" style="font-size: 13px; color: #005bac; font-weight: bold; margin-bottom: 10px;"></p>
+    <p style="font-size: 12px; color: #475569; line-height: 1.5;">確認のため、公演をご予約されたお名前をご入力ください。</p>
+    <input type="text" id="exchange-name-input" class="exchange-input" placeholder="例：うましか 太郎">
+    <div style="display: flex; gap: 8px;">
+      <button onclick="closeExchangeModal()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #e2e8f0; color: #475569; font-weight: bold; cursor: pointer;">キャンセル</button>
+      <button id="exchange-confirm-btn" onclick="confirmExchangeTicket()" style="flex: 1; padding: 12px; border: none; border-radius: 10px; background: #005bac; color: #fff; font-weight: bold; cursor: pointer;">交換する</button>
+    </div>
   </div>
 </div>
 
@@ -504,19 +548,25 @@ async function handleStartup() {
     if (action === 'add_points') {
       const pts   = getParam('points')   || '1';
       const evtId = getParam('event_id') || 'QRスキャン';
+      // E賞限定ポイントの場合は、確実に何度でも入るよう送信直前にもユニークIDを保証する
+      const isPrizeE = evtId.startsWith('E賞限定ポイント');
+      const finalEventId = isPrizeE
+        ? 'E賞限定ポイント_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)
+        : evtId;
+
       const addRes = await apiPost({
         ...baseParams,
         action: 'add_points',
         points: pts,
-        event_id: evtId
+        event_id: finalEventId
       });
-      // 表示用にタイムスタンプ部分（_123456...）を除去
-      const displayEvtName = evtId.replace(/^E賞限定ポイント_\d+$/, 'E賞限定ポイント');
+      // 表示用にタイムスタンプ部分を除去して綺麗な名称にする
+      const displayEvtName = isPrizeE ? 'E賞限定ポイント' : evtId;
       if (addRes.success) {
         showToast(`🎉 ${pts}ポイント獲得しました！（${displayEvtName}）`, 'success');
       } else {
         // 来場限定ポイントの2回目以降などは「使用済です」を表示
-        const errMsg = (evtId === '来場限定ポイント' && addRes.error && addRes.error.includes('使用済'))
+        const errMsg = (evtId === '来場限定ポイント')
           ? '使用済です'
           : (addRes.error || '使用済です');
         showToast(`⚠️ ${errMsg}`, 'error');
@@ -617,16 +667,16 @@ function renderOwnedTickets() {
     const btnClass = isPointReward ? 'btn-ticket-blue' : 'btn-ticket';
 
     return `
-      <div class="reward-item" style="background: ${bgColor}; padding: 12px; border-radius: 10px; margin-bottom: 10px; border: 2px solid ${borderColor};">
-        <div style="padding-right: 8px;">
+      <div class="reward-item" style="background: ${bgColor}; padding: 14px; border-radius: 12px; margin-bottom: 10px; border: 2px solid ${borderColor}; flex-direction: column; align-items: stretch; gap: 10px;">
+        <div>
           <div style="font-size: 11px; font-weight: bold; color: ${badgeColor};">${tk.category}</div>
-          <div class="reward-name" style="font-weight: bold; color: #1b2140;">${tk.title}</div>
-          ${tk.reservationName ? `<div style="font-size: 11px; color: #475569; margin-top: 2px;">予約名：${escapeHtml(tk.reservationName)} 様</div>` : ''}
+          <div class="reward-name" style="font-weight: bold; font-size: 16px; color: #1b2140; margin-top: 2px;">${tk.title}</div>
+          ${tk.reservationName ? `<div style="font-size: 12px; color: #475569; margin-top: 4px;">予約名：${escapeHtml(tk.reservationName)} 様</div>` : ''}
         </div>
         <button class="reward-btn ${btnClass}" 
-                style="${isUsed ? 'background: #94a3b8;' : ''}"
+                style="width: 100%; padding: 12px; font-size: 14px; border-radius: 10px; ${isUsed ? 'background: #94a3b8;' : 'box-shadow: 0 4px 10px rgba(0,91,172,0.2);'}"
                 onclick="openTicketModal('${tk.id}', ${index + 1})">
-          ${isUsed ? '使用済み' : 'チケットを開く'}
+          ${isUsed ? '✅ 使用済み（タップで確認）' : '🎫 特典を提示する（もぎりチケット）'}
         </button>
       </div>
     `;
@@ -671,31 +721,31 @@ function renderRewardsList(currentPoints) {
   const rewardList = document.getElementById('rewards-list');
   rewardList.innerHTML = '';
   const REWARD_CONF = {
-    5:  { label: 'グッズ 100円引き', desc: '・グッズご購入時にレジにてご提示ください。<br>・本券1枚につき100円割引としてご利用いただけます。' },
-    10: { label: 'ガチャガチャ 1回無料', desc: '・会場内のガチャガチャコーナーにてスタッフにご提示ください。<br>・本券1枚につき1回無料でご利用いただけます。' },
-    15: { label: '観劇 500円引き', desc: '・受付にてスタッフにご提示ください。<br>・本券1枚につき500円割引としてご利用いただけます。' }
-  };
+let pendingExchange = null;
 
-  Object.keys(REWARD_CONF).forEach(pts => {
-    const pointsNum = parseInt(pts);
-    const canUse = currentPoints >= pointsNum;
-    const item = document.createElement('div');
-    item.className = 'reward-item';
-    item.innerHTML = `
-      <span class="reward-name">${REWARD_CONF[pts].label} (${pts}pt)</span>
-      <button class="reward-btn ${canUse ? 'btn-use' : 'btn-lock'}"
-              onclick="${canUse ? `exchangePointTicket(${pointsNum}, '${REWARD_CONF[pts].label}', '${REWARD_CONF[pts].desc}')` : ''}">
-        ${canUse ? 'チケット交換' : '不足'}
-      </button>
-    `;
-    rewardList.appendChild(item);
-  });
+function exchangePointTicket(pts, label, desc) {
+  pendingExchange = { pts, label, desc };
+  document.getElementById('exchange-modal-info').innerText = `特典内容：${label}（${pts}pt消費）`;
+  document.getElementById('exchange-name-input').value = '';
+  document.getElementById('exchange-modal').style.display = 'flex';
 }
 
-async function exchangePointTicket(pts, label, desc) {
-  const msg = `特典内容：${label}（${pts}pt消費）\n\n※確認のため公演を予約したお名前をご入力お願いします`;
-  const name = prompt(msg);
-  if (!name || !name.trim()) return;
+function closeExchangeModal() {
+  pendingExchange = null;
+  document.getElementById('exchange-modal').style.display = 'none';
+}
+
+async function confirmExchangeTicket() {
+  if (!pendingExchange) return;
+  const nameInput = document.getElementById('exchange-name-input');
+  const name = nameInput.value.trim();
+  if (!name) {
+    showToast('⚠️ ご予約のお名前を入力してください', 'error');
+    return;
+  }
+
+  const { pts, label, desc } = pendingExchange;
+  closeExchangeModal();
 
   const loader = document.getElementById('loading');
   loader.style.display = 'flex';
@@ -706,7 +756,7 @@ async function exchangePointTicket(pts, label, desc) {
       action: 'generate_coupon',
       line_user_id: liff.getContext().userId,
       display_name: (await liff.getProfile()).displayName,
-      reservation_name: name.trim(),
+      reservation_name: name,
       use_points: pts
     });
 
@@ -723,7 +773,7 @@ async function exchangePointTicket(pts, label, desc) {
         category: `ポイント交換特典（${pts}pt）`,
         title: label,
         desc: desc,
-        reservationName: name.trim(),
+        reservationName: name,
         grantedAt: Date.now(),
         usedAt: null
       };
@@ -731,7 +781,7 @@ async function exchangePointTicket(pts, label, desc) {
       saveStoredTickets(list);
 
       renderOwnedTickets();
-      showToast(`🎫 「${label}」のチケットを発行しました！画面上部の「所持中のチケット」から開いてスタッフにご提示ください。`, 'success');
+      showToast(`🎫 「${label}」のチケットを発行しました！そのままスタッフにご提示ください。`, 'success');
       openTicketModal(newTicket.id, getValidTickets().length);
     } else {
       showToast('⚠️ ' + (res.error || '発行に失敗しました'), 'error');
@@ -773,7 +823,7 @@ async function loadHistory() {
       historyList.innerHTML = res.history.map(h => `
         <div class="history-item">
           <div>
-            <div class="history-event">${escapeHtml(h.event.replace(/^E賞限定ポイント_\d+$/, 'E賞限定ポイント'))}</div>
+            <div class="history-event">${escapeHtml(h.event.replace(/^E賞限定ポイント_.*$/, 'E賞限定ポイント'))}</div>
             <div class="history-date">${h.date}</div>
           </div>
           <div class="history-points ${h.change > 0 ? 'pts-plus' : 'pts-minus'}">
