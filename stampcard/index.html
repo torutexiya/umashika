@@ -510,8 +510,10 @@ async function handleStartup() {
         points: pts,
         event_id: evtId
       });
+      // 表示用にタイムスタンプ部分（_123456...）を除去
+      const displayEvtName = evtId.replace(/^E賞限定ポイント_\d+$/, 'E賞限定ポイント');
       if (addRes.success) {
-        showToast(`🎉 ${pts}ポイント獲得しました！（${evtId}）`, 'success');
+        showToast(`🎉 ${pts}ポイント獲得しました！（${displayEvtName}）`, 'success');
       } else {
         // 来場限定ポイントの2回目以降などは「使用済です」を表示
         const errMsg = (evtId === '来場限定ポイント' && addRes.error && addRes.error.includes('使用済'))
@@ -771,7 +773,7 @@ async function loadHistory() {
       historyList.innerHTML = res.history.map(h => `
         <div class="history-item">
           <div>
-            <div class="history-event">${h.event}</div>
+            <div class="history-event">${escapeHtml(h.event.replace(/^E賞限定ポイント_\d+$/, 'E賞限定ポイント'))}</div>
             <div class="history-date">${h.date}</div>
           </div>
           <div class="history-points ${h.change > 0 ? 'pts-plus' : 'pts-minus'}">
