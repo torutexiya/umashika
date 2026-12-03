@@ -255,6 +255,27 @@
     font-size: 14px;
     cursor: pointer;
   }
+
+  /* 通知バナー（alert代替） */
+  #toast-banner {
+    display: none;
+    position: fixed;
+    top: 64px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: calc(100% - 32px);
+    max-width: 420px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    z-index: 950;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.18);
+    line-height: 1.5;
+  }
+  #toast-banner.success { background: #ecfdf5; color: #065f46; border: 2px solid #10b981; }
+  #toast-banner.error   { background: #fef2f2; color: #991b1b; border: 2px solid #ef4444; }
 </style>
 </head>
 <body>
@@ -263,6 +284,8 @@
   <div class="spinner"></div>
   <span>読み込み中...</span>
 </div>
+
+<div id="toast-banner"></div>
 
 <div class="header">
   <span class="header-illustration">🐴</span>
@@ -300,6 +323,8 @@
           スタッフにもぎり操作をしてもらった後、2時間経過で一覧から自動的に消去されます。
         </span><br><br>
         ＜ポイント付与について＞<br>
+        ・来場限定ポイント：お一人様1回限り有効です（2回目以降は「使用済です」と表示されます）。<br>
+        ・E賞限定ポイント：一番くじE賞当選時に何度でも獲得できます。<br>
         ・観劇・ワークショップ：同じQRコードは3時間以内に再スキャンしてもポイントは付与されません。<br>
         ・グッズ購入：同じQRコードは3分以内に再スキャンしてもポイントは付与されません。3分経過後は再度ポイントを獲得できます。
       </div>
@@ -486,9 +511,17 @@ async function handleStartup() {
         event_id: evtId
       });
       if (addRes.success) {
-        alert(pts + 'ポイント獲得しました！（' + evtId + '）');
+        showToast(`🎉 ${pts}ポイント獲得しました！（${evtId}）`, 'success');
       } else {
-        alert("エラー：" + addRes.error);
+        // 来場限定ポイントの2回目以降などは「使用済です」を表示
+        const errMsg = (evtId === '来場限定ポイント' && addRes.error && addRes.error.includes('使用済'))
+          ? '使用済です'
+          : (addRes.error || '使用済です');
+        showToast(`⚠️ ${errMsg}`, 'error');
+      }
+      // リロード時の二重送信防止のためURLパラメータを掃除
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname);
       }
     }
 
@@ -498,7 +531,7 @@ async function handleStartup() {
       localStorage.removeItem(LEGACY_COUPONS_KEY);
       localStorage.removeItem(LEGACY_GRANTED_KEY);
       localStorage.removeItem(LEGACY_USED_KEY);
-      alert('🔄 チケットのテスト履歴をすべてリセットしました！');
+      showToast('🔄 チケットのテスト履歴をすべてリセットしました！', 'success');
     }
 
     if (action === 'grant_wchance' || action === 'grant_coupon') {
@@ -521,7 +554,7 @@ async function handleStartup() {
         window.history.replaceState(null, '', window.location.pathname);
       }
 
-      alert('🎉 イベント・グッズ限定「500円引きクーポン」を獲得しました！\n特典タブから当日すぐにご利用いただけます。');
+      showToast('🎉 イベント・グッズ限定「500円引きクーポン」を獲得しました！特典タブからすぐにご利用いただけます。', 'success');
     }
 
     await loadData();
@@ -533,6 +566,17 @@ async function handleStartup() {
   } catch (err) {
     console.error("起動処理エラー:", err);
   }
+}
+
+function showToast(msg, type = 'success') {
+  const banner = document.getElementById('toast-banner');
+  if (!banner) return;
+  banner.className = type;
+  banner.innerText = msg;
+  banner.style.display = 'block';
+  setTimeout(() => {
+    banner.style.display = 'none';
+  }, 5000);
 }
 
 function getValidTickets() {
@@ -685,13 +729,13 @@ async function exchangePointTicket(pts, label, desc) {
       saveStoredTickets(list);
 
       renderOwnedTickets();
-      alert(`🎫 「${label}」のチケットを発行しました！\n画面上部の「所持中のチケット」から開いてスタッフにご提示ください。`);
+      showToast(`🎫 「${label}」のチケットを発行しました！画面上部の「所持中のチケット」から開いてスタッフにご提示ください。`, 'success');
       openTicketModal(newTicket.id, getValidTickets().length);
     } else {
-      alert(res.error);
+      showToast('⚠️ ' + (res.error || '発行に失敗しました'), 'error');
     }
   } catch (err) {
-    alert("チケットの発行に失敗しました。通信環境をご確認ください。");
+    showToast('⚠️ チケットの発行に失敗しました。通信環境をご確認ください。', 'error');
   } finally {
     loader.style.display = 'none';
     loader.querySelector('span').innerText = '読み込み中...';
